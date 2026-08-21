@@ -1,3 +1,30 @@
-node_modules/
-*.log
+# 本地会话/导出文件（含对话内容，勿上传）
+会话导出示例-当前会话.md
+会话导出示例-当前会话.json
+export-*.json
+export-*.md
+
+# 敏感信息（凭据/密钥/环境变量）
+.env
+.env.*
+*.pem
+*.key
+*credentials*
+*.secret
+
+# 系统文件
 .DS_Store
+Thumbs.db
+
+# 构建产物 / 依赖
+node_modules/
+dist/
+build/
+*.log
+npm-debug.log*
+
+# 临时文件
+*.tmp
+*.swp
+.idea/
+.vscode/

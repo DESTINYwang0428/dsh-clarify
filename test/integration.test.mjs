@@ -26,12 +26,14 @@ const server = http.createServer((req, res) => {
 
 const routes = []
 const disposers = []
+// mock 凭据：默认有 key；测试可切换为无 key（避免真实 LLM 网络调用）
+let mockKeyValue = 'sk-test-DEEPSEEK_API_KEY'
 const fakeCtx = {
   webServer: {
     register: (r) => { routes.push(r); const d = () => { const i = routes.indexOf(r); if (i >= 0) routes.splice(i, 1) }; disposers.push(d); return d },
     tapIndex: (fn) => { const d = () => {}; disposers.push(d); return d },
   },
-  credentials: { resolve: async (name) => ({ value: 'sk-test-' + name }) },
+  credentials: { resolve: async (name) => mockKeyValue ? { value: mockKeyValue } : null },
   on: () => () => {},
   effect: (fn) => { disposers.push(fn) },
 }
@@ -113,12 +115,14 @@ check('POST /dsh-clarify/api/refine 本地模板生成', async () => {
 })
 
 check('POST /dsh-clarify/api/refine useLLM=true 且无 key 回退本地', async () => {
-  // 把 apiKey 清空，模拟无 key 环境
+  // 模拟无凭据环境：mock 凭据返回 null + apiKey 清空
+  mockKeyValue = null
   await post('/dsh-clarify/api/settings', { apiKey: '' })
   const r = await post('/dsh-clarify/api/refine', { text: '帮我处理数据', answers: {}, useLLM: true })
   assert.equal(r.status, 200)
   assert.equal(r.body.llm, false)
   assert.ok(r.body.result.includes('# 任务'))
+  mockKeyValue = 'sk-test-DEEPSEEK_API_KEY'
 })
 
 check('POST /dsh-clarify/api/refine 缺 text 返回 400', async () => {
