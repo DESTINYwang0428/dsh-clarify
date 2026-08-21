@@ -101,13 +101,14 @@ const answers = {
   ambiguity: '',
 }
 
-check('全部回答：结构化指令', () => {
+check('全部回答：紧凑指令', () => {
   const out = buildLocalInstruction(orig, answers)
   assert.ok(out.includes('# 任务'))
   assert.ok(out.includes('写一个 Python 脚本清洗 CSV 数据'))
-  assert.ok(out.includes('## 输出要求'))
-  assert.ok(out.includes('## 待确认（可选）'))
-  assert.ok(out.includes('歧义与指代'), '跳过的歧义要素应在待确认中')
+  assert.ok(out.includes('- 输出形式：输出清洗后的 CSV 和一份清洗说明文档'), '要素用单行列表')
+  assert.ok(out.includes('待确认：歧义与指代'), '跳过的歧义要素在待确认行')
+  // token 精简：一行一个要素，无 ## 多行标题
+  assert.ok(!out.includes('## '), '紧凑格式不使用 ## 标题')
 })
 
 check('无回答：输出原始需求 + 待确认清单', () => {
@@ -130,7 +131,6 @@ check('LLM 补充问题的回答进入指令', () => {
     'llm-1': '数据量约 10 万行，需要分批处理',
     'llm-2': '敏感字段需要脱敏',
   })
-  assert.ok(out.includes('## 补充信息'))
   assert.ok(out.includes('数据量约 10 万行，需要分批处理'))
   assert.ok(out.includes('敏感字段需要脱敏'))
 })
@@ -138,7 +138,6 @@ check('LLM 补充问题的回答进入指令', () => {
 check('只回答 LLM 问题也能生成', () => {
   const out = buildLocalInstruction(orig, { 'llm-1': '用户希望保留原文件备份' })
   assert.ok(out.includes('# 任务'))
-  assert.ok(out.includes('## 补充信息'))
   assert.ok(out.includes('用户希望保留原文件备份'))
 })
 

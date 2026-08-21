@@ -1,7 +1,7 @@
 // dsh-clarify — 需求澄清优化插件（Natural Language → Agent-Ready Instruction）
 //
 // 能力：
-//  1. 输入框旁「✨ 澄清」按钮：读取当前输入框中的自然语言需求，
+//  1. 输入框旁「澄清」按钮：读取当前输入框中的自然语言需求，
 //     用本地规则引擎检测缺失要素（目标/背景/输入材料/约束/输出形式/验收标准/优先级/歧义），
 //     逐条生成反问问题，用户回答后组装成结构化、agent 可直接执行的指令。
 //  2. 可选 LLM 增强：配置 DEEPSEEK_API_KEY（系统凭据或插件设置）后，
@@ -141,78 +141,40 @@ export function analyzeText(text, opts = {}) {
 
 // ---- 本地指令组装 ---------------------------------------------------------
 
-const SECTION_TEMPLATE = {
-  goal: { key: '目标', prompt: '明确你要我做什么' },
-  context: { key: '背景', prompt: '背景与上下文' },
-  input: { key: '输入材料', prompt: '需要读取/参考的输入' },
-  constraint: { key: '约束条件', prompt: '限制与边界' },
-  output: { key: '输出要求', prompt: '期望的交付形式' },
-  acceptance: { key: '验收标准', prompt: '如何判断完成' },
-  priority: { key: '优先级', prompt: '紧急程度' },
-}
-
 /**
- * 本地组装：原始需求 + 用户对反问的回答 → 结构化 agent 指令。
+ * 本地组装：原始需求 + 用户对反问的回答 → 紧凑 agent 指令。
+ * 设计目标：token 精简——一行一个要素，无冗余标题/重复标注。
  * answers: { factorId: string|null }，null/空 表示用户跳过该项。
  */
 export function buildLocalInstruction(text, answers = {}) {
   const clean = String(text || '').trim()
   const L = []
   L.push('# 任务')
-  L.push('')
   L.push(clean)
   L.push('')
-  const hasAnyAnswer = Object.values(answers || {}).some((v) => v && String(v).trim().length > 0)
-  if (!hasAnyAnswer) {
-    // 用户什么都没回答：仍输出原始需求 + 明确的待确认项，提示保持原样也可
-    L.push('## 待确认清单')
-    L.push('')
-    L.push('> 以下要素在原需求中缺失/模糊，请 agent 在执行前主动向用户确认：')
-    L.push('')
-    for (const f of FACTORS) {
-      const a = answers[f.id]
-      if (!a || !String(a).trim()) {
-        L.push(`- **${f.title}**（未说明）：${f.question}`)
-      } else {
-        L.push(`- **${f.title}**：${String(a).trim()}`)
-      }
-    }
-    return L.join('\n')
-  }
-  // 按规则表顺序输出已回答的要素
-  const extraAnswers = []
+
+  const rows = []
   for (const f of FACTORS) {
     const a = answers[f.id]
     if (!a || !String(a).trim()) continue
-    L.push(`## ${SECTION_TEMPLATE[f.id].key}`)
-    L.push('')
-    L.push(String(a).trim())
-    L.push('')
+    rows.push(`- ${f.title}：${String(a).trim()}`)
   }
   // LLM 补充问题的回答（id 形如 llm-1）
   for (const [id, v] of Object.entries(answers || {})) {
     if (!/^llm-\d+$/.test(id)) continue
     if (!v || !String(v).trim()) continue
-    extraAnswers.push(String(v).trim())
+    rows.push(`- ${String(v).trim()}`)
   }
-  if (extraAnswers.length > 0) {
-    L.push('## 补充信息')
-    L.push('')
-    for (const a of extraAnswers) {
-      L.push(`- ${a}`)
-    }
+  if (rows.length > 0) {
+    L.push(rows.join('\n'))
     L.push('')
   }
-  // 提示缺失项（用户跳过的），引导 agent 按需追问
+
+  // 待确认：用户跳过的要素，压缩为一行（可省则省）
   const skipped = FACTORS.filter((f) => !answers[f.id] || !String(answers[f.id]).trim())
   if (skipped.length > 0) {
-    L.push('## 待确认（可选）')
-    L.push('')
-    L.push('以下要素用户未提供，如影响执行请先询问：')
-    L.push('')
-    for (const f of skipped) {
-      L.push(`- ${f.title}：${f.question}`)
-    }
+    const names = skipped.map((f) => f.title).join('、')
+    L.push(`待确认：${names}（未提供，如影响执行请先询问）`)
     L.push('')
   }
   return L.join('\n')
@@ -261,17 +223,17 @@ const DEEPSEEK_CHAT_URL = 'https://api.deepseek.com/chat/completions'
 
 const REFINE_SYSTEM_PROMPT = `你是一位需求澄清与指令优化专家，服务于 AI Agent 的输入侧。
 用户会给你一段「原始自然语言需求」以及用户对若干反问的回答（可能不完整）。
-你的任务：把原始需求 + 回答整合为一份结构化、无歧义、agent 可直接执行的指令。
+你的任务：把原始需求 + 回答整合为一份无歧义、紧凑、agent 可直接执行的指令。
 
-规则：
-1. 用 Markdown 结构：# 任务（第一行，一句话总述）→ ## 背景 → ## 输入材料 → ## 约束条件 → ## 输出要求 → ## 验收标准。
-2. 只使用用户提供的信息，不得虚构；用户未提供的要素写「（未提供，需确认）」。
-3. 保持用户原意，补充使表达更精确，不要改变需求本质。
-4. 直接输出指令正文，不要输出解释、前言或多余内容。`
+规则（务必遵守，控制 token）：
+1. 结构：# 任务（一句话总述，直接写原文核心）→ 其后用一行一个要素的列表（- 背景：… / - 输入：… / - 约束：… / - 输出：… / - 验收：…），缺哪个要素就省略哪行。
+2. 只使用用户提供的信息，不得虚构；未提供的要素不写，不要补「未提供，需确认」之类的话。
+3. 句子精简：删掉客套话、重复表述、修饰词；能一句话说清就不用两句。
+4. 直接输出指令正文，不要输出解释、前言或任何多余内容。`
 
 const SUGGEST_PROMPT_PREFIX = `你是一位需求澄清专家。下面是用户向 AI Agent 提出的一段原始需求，可能缺少关键信息。
 请列出最多 5 个「最需要向用户反问确认的问题」，每个问题一行，以「- 」开头，直接针对需求的模糊点。
-不要输出其他内容。
+问题要具体、简短（不超过 30 字）。不要输出其他内容。
 
 用户需求：
 """
@@ -316,24 +278,29 @@ export async function llmSuggestQuestions(text, apiKey, model) {
     .filter((l) => l.length > 2 && /[？?]$/.test(l))
 }
 
-/** 用 LLM 把原始需求 + 回答整合为优化指令。 */
+/** 用 LLM 把原始需求 + 回答整合为优化指令。answers 的 key 映射为中文要素名。 */
 export async function llmRefine(text, answers, apiKey, model) {
+  const LABELS = {
+    goal: '目标', context: '背景', input: '输入', constraint: '约束',
+    output: '输出', acceptance: '验收', priority: '优先级', ambiguity: '歧义',
+  }
   const answerLines = Object.entries(answers || {})
     .filter(([, v]) => v && String(v).trim())
-    .map(([id, v]) => `- ${id}: ${String(v).trim()}`)
+    .map(([id, v]) => `- ${LABELS[id] || id}: ${String(v).trim()}`)
     .join('\n')
-  const userPrompt = `原始需求：\n"""\n${text}\n"""\n\n用户对反问的回答：\n${answerLines || '（用户未提供任何回答）'}\n\n请生成优化后的 agent 指令：`
+  const userPrompt = `原始需求：\n"""\n${text}\n"""\n\n补充信息：\n${answerLines || '（无）'}\n\n请生成紧凑的 agent 指令：`
   return callDeepSeek(REFINE_SYSTEM_PROMPT, userPrompt, apiKey, model)
 }
 
 // ---------------------------------------------------------------------------
-// 客户端脚本（注入页面：访问模式选择器右侧的「✨ 澄清」按钮 + 澄清面板）
+// 客户端脚本（注入页面：访问模式选择器右侧的「澄清」按钮 + 澄清面板）
 // ---------------------------------------------------------------------------
 
 const CLIENT_JS = (function buildClientJs() {
   const css = [
     '.dshc-trig{display:inline-flex;align-items:center;gap:5px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary,#9fb0d9);font-size:13px;line-height:1;padding:6px 9px;border-radius:8px;cursor:pointer;font-family:inherit;white-space:nowrap;vertical-align:middle}',
     '.dshc-trig:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.08));color:var(--dsw-alias-label-primary,#e8ecf5)}',
+    '.dshc-sep{display:inline-flex;align-items:center;color:var(--dsw-alias-label-secondary,#9fb0d9);opacity:.45;font-size:12px;line-height:1;padding:0 4px;user-select:none;vertical-align:middle}',
     '.dshc-fab{display:inline-flex;align-items:center;gap:6px;border:none;border-radius:999px;padding:9px 14px;font-size:13px;line-height:1;cursor:pointer;color:#e8ecf5;background:rgba(21,25,38,.96);border:1px solid #3d4460;box-shadow:0 6px 20px rgba(0,0,0,.35);z-index:9990;font-family:inherit}',
     '.dshc-fab:hover{background:rgba(40,46,66,.98)}',
     '.dshc-panel{display:none;position:fixed;top:72px;right:24px;width:400px;max-width:calc(100vw - 48px);max-height:min(640px,calc(100vh - 96px));background:rgba(21,25,38,.98);border:1px solid #3d4460;border-radius:14px;color:#e8ecf5;font-size:13px;line-height:1.5;box-shadow:0 16px 48px rgba(0,0,0,.55);overflow:hidden;flex-direction:column;z-index:10001;font-family:inherit}',
@@ -389,7 +356,7 @@ document.body.appendChild(panel)
 var head = document.createElement('div')
 head.className = 'dshc-head'
 var headTitle = document.createElement('span')
-headTitle.textContent = '✨ 需求澄清'
+headTitle.textContent = '需求澄清'
 var headGrow = document.createElement('span')
 headGrow.className = 'grow'
 var closeBtn = document.createElement('button')
@@ -418,16 +385,28 @@ var state = {
 }
 
 // ---- 输入框读取/回填（React 受控 textarea 兼容）----
+// DSH composer 的输入框是 React 受控 textarea（value={draft}，draft 由 InputHub
+// 的 SessionInputShell.setDraft 管理），DOM 上带 data-phase 属性。直接改 .value
+// 不会同步 React store；需用原生 value setter + input 事件触发 onChange → setDraft。
+
 function findInputBox() {
+  // 1. 精确锚点：composer textarea 带 data-phase（InputBar 特有属性）
+  var phase = document.querySelector('textarea[data-phase]')
+  if (phase && phase.getClientRects().length > 0) return phase
+  // 2. 回退：可见的、placeholder 非空且最短的 textarea（composer 提示词最短）
   var tas = document.querySelectorAll('textarea')
   var best = null
   for (var i = 0; i < tas.length; i++) {
     var t = tas[i]
     var r = t.getClientRects()
     if (!r || r.length === 0) continue
-    if (!best || t.value.length > best.value.length) best = t
+    if (!best) { best = t; continue }
+    var pBest = (best.placeholder || '').length
+    var pT = (t.placeholder || '').length
+    if (pT < pBest && pT > 0) best = t
   }
   if (best) return best
+  // 3. contenteditable 兜底
   var eds = document.querySelectorAll('[contenteditable="true"]')
   for (var j = 0; j < eds.length; j++) {
     var r2 = eds[j].getClientRects()
@@ -449,8 +428,15 @@ function setInput(value) {
   if (el instanceof HTMLTextAreaElement) {
     var setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
     setter.call(el, value)
+    // React 受控组件监听 input（onChange 合成事件）；触发后 store 更新并回流 DOM
     el.dispatchEvent(new Event('input', { bubbles: true }))
-    el.focus()
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+    // 同步触发 keyup，让 composer 的 caret tracking / 提示逻辑刷新
+    try { el.focus() } catch (e) {}
+    try {
+      var len = value.length
+      el.setSelectionRange(len, len)
+    } catch (e) {}
   } else {
     el.textContent = value
     el.dispatchEvent(new Event('input', { bubbles: true }))
@@ -471,15 +457,23 @@ function togglePanel() {
   if (panel.classList.contains('open')) hidePanel(); else showPanel()
 }
 
-// ---- 触发按钮 ----
+// ---- 触发按钮（带 | 分隔符，与相邻控件区分）----
 function makeTrigger(fabMode) {
   var b = document.createElement('button')
   b.type = 'button'
   b.className = fabMode ? 'dshc-fab' : 'dshc-trig'
-  b.textContent = '✨ 澄清'
+  b.textContent = '澄清'
   b.title = '补充并确认你的需求，生成 agent 友好指令'
   b.addEventListener('click', function (e) { e.stopPropagation(); togglePanel() })
   return b
+}
+
+function makeSep() {
+  var s = document.createElement('span')
+  s.className = 'dshc-sep'
+  s.textContent = '|'
+  s.setAttribute('aria-hidden', 'true')
+  return s
 }
 
 function findPermissionSelect() {
@@ -494,13 +488,33 @@ var fab = null
 function removeFab() {
   if (fab) { fab.remove(); fab = null }
 }
+
+// 校正右侧分隔符：右侧存在其他注入按钮（如 dsh-export 的导出对话）时显示，
+// 否则隐藏——避免「访问模式 | 澄清 |」末尾多余分隔符。
+function reconcileSep() {
+  var btn = document.querySelector('.dshc-trig')
+  if (!btn) return
+  var sepR = btn.nextElementSibling
+  if (!sepR || !sepR.classList || !sepR.classList.contains('dshc-sep')) return
+  var next = sepR.nextElementSibling
+  var keep = next && next.classList && (next.classList.contains('dshx-trig') || next.classList.contains('dshc-trig') || next.tagName === 'BUTTON')
+  sepR.style.display = keep ? '' : 'none'
+}
+
 function attachTrigger() {
   var sel = findPermissionSelect()
   if (sel) {
     removeFab()
     if (!sel.parentNode || !sel.parentNode.querySelector('.dshc-trig')) {
-      sel.insertAdjacentElement('afterend', makeTrigger(false))
+      // 访问模式 | 澄清 | （导出对话等其他按钮）
+      var sepL = makeSep()
+      var btn = makeTrigger(false)
+      var sepR = makeSep()
+      sel.insertAdjacentElement('afterend', sepL)
+      sepL.insertAdjacentElement('afterend', btn)
+      btn.insertAdjacentElement('afterend', sepR)
     }
+    reconcileSep()
     return
   }
   if (!fab) {
@@ -518,6 +532,7 @@ var observer = new MutationObserver(function () {
   obsTimer = setTimeout(function () {
     obsTimer = null
     attachTrigger()
+    reconcileSep()
   }, 200)
 })
 observer.observe(document.body, { childList: true, subtree: true })
