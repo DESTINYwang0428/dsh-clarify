@@ -1,0 +1,8 @@
+# 安装示例：把 dsh-clarify 挂载到 dsh web profile
+# 步骤：
+#   1. cp plugin/dsh-clarify.mjs ~/.dsh/profiles/web/
+#   2. 把下面 - insert 块合并进 ~/.dsh/profiles/web/cordis.patch.yml
+#   3. 重启 dsh web
+- insert:
+    - id: dsh-clarify-widget
+      name: ./dsh-clarify.mjs?v=1
